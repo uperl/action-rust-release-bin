@@ -1,0 +1,30 @@
+# Copy this to .github/workflows/release.yml in your Rust binary crate.
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    uses: plicease/action-rust-release-bin/.github/workflows/release.yml@v1
+    with:
+      # All inputs are optional; these are shown with their defaults.
+      # bin-name: ""                 # defaults to [package].name
+      # manifest-path: Cargo.toml
+      # extra-files: "README.md LICENSE"
+      # license-file: LICENSE
+      publisher: "Graham Ollis"
+      # tag-prefix: v
+      # deb: true
+      # windows-installer: true
+      # cargo-build-flags: ""
+      # targets: >-
+      #   {"include":[
+      #   {"target":"x86_64-unknown-linux-gnu","os":"ubuntu-latest"},
+      #   {"target":"x86_64-pc-windows-msvc","os":"windows-latest"}
+      #   ]}

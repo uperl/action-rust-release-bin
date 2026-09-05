@@ -1,0 +1,405 @@
+name: rust-release-bin (reusable)
+
+# Reusable release workflow for a single-binary Rust crate.
+#
+# On every push it compares `[package].version` in Cargo.toml against the
+# previous commit. When it changes it tags `v<version>`, creates a GitHub
+# release with generated notes, then builds the binary for a matrix of
+# targets and uploads:
+#
+#   * <bin>-v<version>-<target>.tar.gz  (Unix)
+#   * <bin>-v<version>-<target>.zip     (Windows)
+#   * a Debian package                  (Linux, needs [package.metadata.deb])
+#   * <bin>-v<version>-<target>-installer.exe  (Windows, NSIS)
+#
+# The NSIS installer script is generated on the fly from the crate name and
+# the bundled files, so the calling repo does NOT need to check in an
+# installer.nsi.
+
+on:
+  workflow_call:
+    inputs:
+      bin-name:
+        description: "Binary name. Defaults to [package].name in the manifest."
+        type: string
+        default: ""
+      manifest-path:
+        description: "Path to Cargo.toml, relative to the repo root."
+        type: string
+        default: "Cargo.toml"
+      targets:
+        description: >
+          JSON matrix object with an `include` array of {target, os} entries.
+        type: string
+        default: >-
+          {"include":[
+          {"target":"x86_64-unknown-linux-gnu","os":"ubuntu-latest"},
+          {"target":"i686-unknown-linux-gnu","os":"ubuntu-latest"},
+          {"target":"aarch64-unknown-linux-gnu","os":"ubuntu-latest"},
+          {"target":"aarch64-apple-darwin","os":"macos-14"},
+          {"target":"x86_64-pc-windows-msvc","os":"windows-latest"},
+          {"target":"i686-pc-windows-msvc","os":"windows-latest"}
+          ]}
+      extra-files:
+        description: "Whitespace-separated files bundled into every archive and the Windows installer."
+        type: string
+        default: "README.md LICENSE"
+      license-file:
+        description: "File shown on the installer's license page. Empty, or a missing file, skips the page."
+        type: string
+        default: "LICENSE"
+      publisher:
+        description: "Publisher / copyright string embedded in the Windows installer. Defaults to the binary name."
+        type: string
+        default: ""
+      tag-prefix:
+        description: "Prefix for the release tag and asset names."
+        type: string
+        default: "v"
+      deb:
+        description: "Build a Debian package on Linux targets (requires [package.metadata.deb])."
+        type: boolean
+        default: true
+      windows-installer:
+        description: "Build an NSIS installer on Windows targets."
+        type: boolean
+        default: true
+      cargo-build-flags:
+        description: "Extra flags appended to `cargo build --release --locked --target <target>`."
+        type: string
+        default: ""
+    outputs:
+      version:
+        description: "Version found in the manifest."
+        value: ${{ jobs.check-version.outputs.version }}
+      changed:
+        description: "'true' when the version differs from the previous commit."
+        value: ${{ jobs.check-version.outputs.changed }}
+
+permissions:
+  contents: write
+
+jobs:
+  check-version:
+    name: Check version bump
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+      version: ${{ steps.check.outputs.version }}
+      bin-name: ${{ steps.check.outputs.bin_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - id: check
+        env:
+          MANIFEST: ${{ inputs.manifest-path }}
+          BIN_NAME_INPUT: ${{ inputs.bin-name }}
+        run: |
+          get_field() {
+            # $1 = field name, $2 = manifest file
+            awk -v f="$1" '
+              /^\[package\]/ { p = 1; next }
+              /^\[/          { p = 0 }
+              p && $0 ~ "^" f "[[:space:]]*=" {
+                sub("^" f "[[:space:]]*=[[:space:]]*", "")
+                sub(/[[:space:]]*#.*$/, "")
+                gsub(/^"|"$/, "")
+                print
+                exit
+              }' "$2"
+          }
+
+          NEW="$(get_field version "$MANIFEST")"
+          echo "New version: $NEW"
+
+          OLD=""
+          if git cat-file -e "HEAD~1:$MANIFEST" 2>/dev/null; then
+            git show "HEAD~1:$MANIFEST" > /tmp/old-manifest.toml
+            OLD="$(get_field version /tmp/old-manifest.toml)"
+          fi
+          echo "Old version: $OLD"
+
+          BIN_NAME="$BIN_NAME_INPUT"
+          [ -n "$BIN_NAME" ] || BIN_NAME="$(get_field name "$MANIFEST")"
+          echo "Binary: $BIN_NAME"
+
+          {
+            echo "version=$NEW"
+            echo "bin_name=$BIN_NAME"
+          } >> "$GITHUB_OUTPUT"
+
+          if [ -n "$NEW" ] && [ "$NEW" != "$OLD" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  release:
+    name: Tag and create release
+    needs: check-version
+    if: needs.check-version.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.check-version.outputs.version }}
+      TAG_PREFIX: ${{ inputs.tag-prefix }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create tag and release
+        run: |
+          gh release create "${TAG_PREFIX}${VERSION}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "${TAG_PREFIX}${VERSION}" \
+            --generate-notes
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: [check-version, release]
+    if: needs.check-version.outputs.changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.targets) }}
+    runs-on: ${{ matrix.os }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.check-version.outputs.version }}
+      BIN_NAME: ${{ needs.check-version.outputs.bin-name }}
+      TARGET: ${{ matrix.target }}
+      TAG_PREFIX: ${{ inputs.tag-prefix }}
+      EXTRA_FILES: ${{ inputs.extra-files }}
+      PUBLISHER: ${{ inputs.publisher }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install cross-compiler (i686-unknown-linux-gnu)
+        if: matrix.target == 'i686-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-multilib g++-multilib
+
+      - name: Install cross-compiler (aarch64-unknown-linux-gnu)
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+          echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+          echo "CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++" >> "$GITHUB_ENV"
+
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked --target "$TARGET" ${{ inputs.cargo-build-flags }}
+
+      - name: Install cargo-deb
+        if: runner.os == 'Linux' && inputs.deb
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb
+
+      - name: Package Debian package
+        if: runner.os == 'Linux' && inputs.deb
+        shell: bash
+        run: |
+          cargo deb --target "$TARGET" --no-build --no-strip
+          deb="$(find "target/$TARGET/debian" -maxdepth 1 -name '*.deb')"
+          echo "DEB_ASSET=$deb" >> "$GITHUB_ENV"
+
+      - name: Upload Debian package
+        if: runner.os == 'Linux' && inputs.deb
+        shell: bash
+        run: gh release upload "${TAG_PREFIX}${VERSION}" "$DEB_ASSET" --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          name="${BIN_NAME}-${TAG_PREFIX}${VERSION}-${TARGET}"
+          mkdir "$name"
+          cp "target/$TARGET/release/$BIN_NAME" "$name/"
+          for f in $EXTRA_FILES; do
+            if [ -e "$f" ]; then cp "$f" "$name/"; fi
+          done
+          tar -czf "${name}.tar.gz" "$name"
+          echo "ASSET=${name}.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          name="${BIN_NAME}-${TAG_PREFIX}${VERSION}-${TARGET}"
+          mkdir "$name"
+          cp "target/$TARGET/release/${BIN_NAME}.exe" "$name/"
+          for f in $EXTRA_FILES; do
+            if [ -e "$f" ]; then cp "$f" "$name/"; fi
+          done
+          7z a "${name}.zip" "$name"
+          echo "ASSET=${name}.zip" >> "$GITHUB_ENV"
+          echo "STAGEDIR=$name" >> "$GITHUB_ENV"
+
+      - name: Install NSIS
+        if: runner.os == 'Windows' && inputs.windows-installer
+        run: choco install nsis -y --no-progress
+
+      - name: Generate and build Windows installer (NSIS)
+        if: runner.os == 'Windows' && inputs.windows-installer
+        shell: bash
+        env:
+          LICENSE_FILE: ${{ inputs.license-file }}
+        run: |
+          set -euo pipefail
+          export PATH="/c/Program Files (x86)/NSIS:$PATH"
+
+          bits=64
+          if [[ "$TARGET" == i686-* ]]; then bits=32; fi
+          installer="${BIN_NAME}-${TAG_PREFIX}${VERSION}-${TARGET}-installer.exe"
+          src_win="$(cygpath -w "$(pwd)/$STAGEDIR")"
+          out_win="$(cygpath -w "$(pwd)/$installer")"
+          pub="${PUBLISHER:-$BIN_NAME}"
+
+          # --- fragments derived from the bundled files -----------------------
+          file_extra=""
+          delete_extra=""
+          for f in $EXTRA_FILES; do
+            b="$(basename "$f")"
+            [ -e "$STAGEDIR/$b" ] || continue
+            file_extra+="  File \"\${SRCDIR}\\$b\""$'\n'
+            delete_extra+="  Delete \"\$INSTDIR\\$b\""$'\n'
+          done
+
+          license_page=""
+          if [ -n "${LICENSE_FILE:-}" ] && [ -e "$STAGEDIR/$(basename "$LICENSE_FILE")" ]; then
+            license_page="!insertmacro MUI_PAGE_LICENSE \"\${SRCDIR}\\$(basename "$LICENSE_FILE")\""
+          fi
+
+          # --- write installer.nsi -----------------------------------------------
+          {
+            cat <<EOF
+          !define APPNAME "$BIN_NAME"
+          !define PUBLISHER "$pub"
+          EOF
+            cat <<'EOF'
+          !ifndef VERSION
+            !define VERSION "0.0.0"
+          !endif
+          !ifndef BITS
+            !define BITS "64"
+          !endif
+          !ifndef SRCDIR
+            !define SRCDIR ".."
+          !endif
+          !ifndef OUTFILE
+            !define OUTFILE "${APPNAME}-installer.exe"
+          !endif
+
+          !include "MUI2.nsh"
+          !include "WinMessages.nsh"
+          !include "StrFunc.nsh"
+
+          ${Using:StrFunc} StrRep
+          ${Using:StrFunc} UnStrRep
+
+          Name "${APPNAME}"
+          OutFile "${OUTFILE}"
+          Unicode true
+          RequestExecutionLevel admin
+
+          !if "${BITS}" == "64"
+            InstallDir "$PROGRAMFILES64\${APPNAME}"
+          !else
+            InstallDir "$PROGRAMFILES\${APPNAME}"
+          !endif
+
+          !define MUI_ABORTWARNING
+          !insertmacro MUI_PAGE_WELCOME
+          EOF
+            if [ -n "$license_page" ]; then printf '%s\n' "$license_page"; fi
+            cat <<'EOF'
+          !insertmacro MUI_PAGE_DIRECTORY
+          !insertmacro MUI_PAGE_INSTFILES
+          !insertmacro MUI_PAGE_FINISH
+          !insertmacro MUI_UNPAGE_CONFIRM
+          !insertmacro MUI_UNPAGE_INSTFILES
+          !insertmacro MUI_LANGUAGE "English"
+
+          VIProductVersion "${VERSION}.0"
+          VIAddVersionKey "ProductName" "${APPNAME}"
+          VIAddVersionKey "ProductVersion" "${VERSION}"
+          VIAddVersionKey "FileVersion" "${VERSION}"
+          VIAddVersionKey "LegalCopyright" "${PUBLISHER}"
+          VIAddVersionKey "FileDescription" "${APPNAME} installer"
+
+          Section "${APPNAME}" SecMain
+            SetOutPath "$INSTDIR"
+            File "${SRCDIR}\${APPNAME}.exe"
+          EOF
+            if [ -n "$file_extra" ]; then printf '%s' "$file_extra"; fi
+            cat <<'EOF'
+
+            WriteUninstaller "$INSTDIR\uninstall.exe"
+
+            WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}" "DisplayName" "${APPNAME}"
+            WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}" "UninstallString" "$INSTDIR\uninstall.exe"
+            WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}" "DisplayVersion" "${VERSION}"
+            WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}" "InstallLocation" "$INSTDIR"
+            WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}" "NoModify" 1
+            WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}" "NoRepair" 1
+
+            ; Append the install dir to the system PATH.
+            ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "Path"
+            ${StrRep} $1 "$0" "$INSTDIR" ""
+            StrCmp $0 "$1" 0 PathAlreadyPresent
+              StrCpy $1 "$0;$INSTDIR"
+              WriteRegExpandStr HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "Path" "$1"
+              SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
+            PathAlreadyPresent:
+          SectionEnd
+
+          Section "Uninstall"
+            ; Remove the install dir from the system PATH.
+            ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "Path"
+            ${UnStrRep} $1 "$0" ";$INSTDIR" ""
+            ${UnStrRep} $1 "$1" "$INSTDIR;" ""
+            ${UnStrRep} $1 "$1" "$INSTDIR" ""
+            WriteRegExpandStr HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "Path" "$1"
+            SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
+
+            DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}"
+
+            Delete "$INSTDIR\${APPNAME}.exe"
+          EOF
+            if [ -n "$delete_extra" ]; then printf '%s' "$delete_extra"; fi
+            cat <<'EOF'
+            Delete "$INSTDIR\uninstall.exe"
+            RMDir "$INSTDIR"
+          SectionEnd
+          EOF
+          } > installer.nsi
+
+          echo "----- generated installer.nsi -----"
+          cat -n installer.nsi
+          echo "-----------------------------------"
+
+          makensis \
+            "-DVERSION=$VERSION" \
+            "-DBITS=$bits" \
+            "-DSRCDIR=$src_win" \
+            "-DOUTFILE=$out_win" \
+            installer.nsi
+
+          echo "INSTALLER_ASSET=$installer" >> "$GITHUB_ENV"
+
+      - name: Upload Windows installer
+        if: runner.os == 'Windows' && inputs.windows-installer
+        shell: bash
+        run: gh release upload "${TAG_PREFIX}${VERSION}" "$INSTALLER_ASSET" --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Upload archive
+        shell: bash
+        run: gh release upload "${TAG_PREFIX}${VERSION}" "$ASSET" --repo "$GITHUB_REPOSITORY" --clobber
