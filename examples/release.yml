@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   release:
-    uses: plicease/action-rust-release-bin/.github/workflows/release.yml@v1
+    uses: uperl/action-rust-release-bin/.github/workflows/release.yml@v1
     with:
       # All inputs are optional; these are shown with their defaults.
       # bin-name: ""                 # defaults to [package].name
