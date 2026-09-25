@@ -1,11 +1,14 @@
 name: rust-release-bin (reusable)
 
-# Reusable release workflow for a single-binary Rust crate.
+# Reusable release workflow for a Rust crate, primarily one binary
+# (bin-name) but optionally bundling further binaries from the same
+# manifest/target (extra-bin-names) into every archive/installer alongside
+# it.
 #
 # On every push it compares `[package].version` in Cargo.toml against the
 # previous commit. When it changes it tags `v<version>`, creates a GitHub
-# release with generated notes, then builds the binary for a matrix of
-# targets and uploads:
+# release with generated notes, then builds the binary/binaries for a
+# matrix of targets and uploads:
 #
 #   * <bin>-v<version>-<target>.tar.gz  (Unix)
 #   * <bin>-v<version>-<target>.zip     (Windows)
@@ -44,6 +47,13 @@ on:
         description: "Whitespace-separated files bundled into every archive and the Windows installer."
         type: string
         default: "README.md LICENSE"
+      extra-bin-names:
+        description: >
+          Whitespace-separated names of additional binaries (built from the same
+          manifest/target, alongside bin-name) to also bundle into every archive
+          and the Windows installer. Leave empty for a single-binary crate.
+        type: string
+        default: ""
       license-file:
         description: "File shown on the installer's license page. Empty, or a missing file, skips the page."
         type: string
@@ -170,6 +180,7 @@ jobs:
       TARGET: ${{ matrix.target }}
       TAG_PREFIX: ${{ inputs.tag-prefix }}
       EXTRA_FILES: ${{ inputs.extra-files }}
+      EXTRA_BIN_NAMES: ${{ inputs.extra-bin-names }}
       PUBLISHER: ${{ inputs.publisher }}
     steps:
       - uses: actions/checkout@v4
@@ -223,6 +234,9 @@ jobs:
           name="${BIN_NAME}-${TAG_PREFIX}${VERSION}-${TARGET}"
           mkdir "$name"
           cp "target/$TARGET/release/$BIN_NAME" "$name/"
+          for b in $EXTRA_BIN_NAMES; do
+            cp "target/$TARGET/release/$b" "$name/"
+          done
           for f in $EXTRA_FILES; do
             if [ -e "$f" ]; then cp "$f" "$name/"; fi
           done
@@ -236,6 +250,9 @@ jobs:
           name="${BIN_NAME}-${TAG_PREFIX}${VERSION}-${TARGET}"
           mkdir "$name"
           cp "target/$TARGET/release/${BIN_NAME}.exe" "$name/"
+          for b in $EXTRA_BIN_NAMES; do
+            cp "target/$TARGET/release/${b}.exe" "$name/"
+          done
           for f in $EXTRA_FILES; do
             if [ -e "$f" ]; then cp "$f" "$name/"; fi
           done
@@ -271,6 +288,11 @@ jobs:
             [ -e "$STAGEDIR/$b" ] || continue
             file_extra+="  File \"\${SRCDIR}\\$b\""$'\n'
             delete_extra+="  Delete \"\$INSTDIR\\$b\""$'\n'
+          done
+          for b in $EXTRA_BIN_NAMES; do
+            bexe="${b}.exe"
+            file_extra+="  File \"\${SRCDIR}\\$bexe\""$'\n'
+            delete_extra+="  Delete \"\$INSTDIR\\$bexe\""$'\n'
           done
 
           license_page=""

@@ -1,9 +1,10 @@
 # action-rust-release-bin
 
-A reusable GitHub Actions workflow that releases a **single-binary Rust crate**:
-it watches `Cargo.toml`, and whenever `[package].version` changes it tags the
-commit, creates a GitHub release with generated notes, cross-compiles the binary
-for a matrix of targets, and uploads archives, a Debian package, and a Windows
+A reusable GitHub Actions workflow that releases a Rust crate: it watches
+`Cargo.toml`, and whenever `[package].version` changes it tags the commit,
+creates a GitHub release with generated notes, cross-compiles the binary
+(binaries, if the crate has more than one -- see `extra-bin-names`) for a
+matrix of targets, and uploads archives, a Debian package, and a Windows
 installer.
 
 The Windows **NSIS installer script is generated at build time** from the crate
@@ -45,15 +46,17 @@ For each matrix target, attached to the `v<version>` release:
 | a `.deb` package | Linux targets, `deb: true` (default) |
 | `<bin>-v<version>-<target>-installer.exe` | Windows targets, `windows-installer: true` (default) |
 
-The generated installer installs the binary plus `extra-files` into
-`Program Files`, writes an *Add/Remove Programs* entry, prepends the install
-directory to the system `PATH`, and ships a matching uninstaller.
+The generated installer installs the binary (plus any `extra-bin-names`) and
+`extra-files` into `Program Files`, writes an *Add/Remove Programs* entry,
+prepends the install directory to the system `PATH`, and ships a matching
+uninstaller.
 
 ## Inputs
 
 | Input | Default | Description |
 | --- | --- | --- |
-| `bin-name` | `[package].name` from the manifest | Binary name. |
+| `bin-name` | `[package].name` from the manifest | Primary binary name; also names the archives/installer. |
+| `extra-bin-names` | `""` | Whitespace-separated names of further binaries (built from the same manifest/target as `bin-name`) to also bundle into every archive and the installer. Leave empty for a single-binary crate. |
 | `manifest-path` | `Cargo.toml` | Path to the manifest, relative to the repo root. |
 | `targets` | 6-target matrix (see below) | JSON `{"include":[{"target","os"}, ...]}`. |
 | `extra-files` | `README.md LICENSE` | Whitespace-separated files bundled into every archive and the installer. Missing files are skipped. |
