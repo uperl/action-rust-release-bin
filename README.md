@@ -46,10 +46,12 @@ For each matrix target, attached to the `v<version>` release:
 | a `.deb` package | Linux targets, `deb: true` (default) |
 | `<bin>-v<version>-<target>-installer.exe` | Windows targets, `windows-installer: true` (default) |
 
-The generated installer installs the binary (plus any `extra-bin-names`) and
-`extra-files` into `Program Files`, writes an *Add/Remove Programs* entry,
-prepends the install directory to the system `PATH`, and ships a matching
-uninstaller.
+The generated installer installs into `Program Files`: the binary (plus any
+`extra-bin-names`) go under a `bin\` subdirectory, which is what's added to
+the system `PATH`, while `extra-files` and the uninstaller stay at the
+install directory's top level -- so the uninstaller itself never ends up on
+`PATH` alongside the real binaries. It also writes a matching *Add/Remove
+Programs* entry.
 
 ## Inputs
 

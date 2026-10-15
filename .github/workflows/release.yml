@@ -281,18 +281,24 @@ jobs:
           pub="${PUBLISHER:-$BIN_NAME}"
 
           # --- fragments derived from the bundled files -----------------------
-          file_extra=""
-          delete_extra=""
+          # Binaries go under $INSTDIR\bin (which is what's added to PATH);
+          # non-executable extras (README, LICENSE, ...) stay at $INSTDIR's
+          # top level, same as uninstall.exe -- so the uninstaller itself
+          # never ends up on PATH alongside the real binaries.
+          bin_extra_file=""
+          bin_extra_delete=""
+          for b in $EXTRA_BIN_NAMES; do
+            bexe="${b}.exe"
+            bin_extra_file+="  File \"\${SRCDIR}\\$bexe\""$'\n'
+            bin_extra_delete+="  Delete \"\$INSTDIR\\bin\\$bexe\""$'\n'
+          done
+          doc_extra_file=""
+          doc_extra_delete=""
           for f in $EXTRA_FILES; do
             b="$(basename "$f")"
             [ -e "$STAGEDIR/$b" ] || continue
-            file_extra+="  File \"\${SRCDIR}\\$b\""$'\n'
-            delete_extra+="  Delete \"\$INSTDIR\\$b\""$'\n'
-          done
-          for b in $EXTRA_BIN_NAMES; do
-            bexe="${b}.exe"
-            file_extra+="  File \"\${SRCDIR}\\$bexe\""$'\n'
-            delete_extra+="  Delete \"\$INSTDIR\\$bexe\""$'\n'
+            doc_extra_file+="  File \"\${SRCDIR}\\$b\""$'\n'
+            doc_extra_delete+="  Delete \"\$INSTDIR\\$b\""$'\n'
           done
 
           license_page=""
@@ -358,10 +364,15 @@ jobs:
           VIAddVersionKey "FileDescription" "${APPNAME} installer"
 
           Section "${APPNAME}" SecMain
-            SetOutPath "$INSTDIR"
+            SetOutPath "$INSTDIR\bin"
             File "${SRCDIR}\${APPNAME}.exe"
           EOF
-            if [ -n "$file_extra" ]; then printf '%s' "$file_extra"; fi
+            if [ -n "$bin_extra_file" ]; then printf '%s' "$bin_extra_file"; fi
+            cat <<'EOF'
+
+            SetOutPath "$INSTDIR"
+          EOF
+            if [ -n "$doc_extra_file" ]; then printf '%s' "$doc_extra_file"; fi
             cat <<'EOF'
 
             WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -373,30 +384,35 @@ jobs:
             WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}" "NoModify" 1
             WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}" "NoRepair" 1
 
-            ; Append the install dir to the system PATH.
+            ; Append the bin dir (not $INSTDIR itself, which also holds
+            ; uninstall.exe and the non-executable extras) to the system PATH.
             ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "Path"
-            ${StrRep} $1 "$0" "$INSTDIR" ""
+            ${StrRep} $1 "$0" "$INSTDIR\bin" ""
             StrCmp $0 "$1" 0 PathAlreadyPresent
-              StrCpy $1 "$0;$INSTDIR"
+              StrCpy $1 "$0;$INSTDIR\bin"
               WriteRegExpandStr HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "Path" "$1"
               SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
             PathAlreadyPresent:
           SectionEnd
 
           Section "Uninstall"
-            ; Remove the install dir from the system PATH.
+            ; Remove the bin dir from the system PATH.
             ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "Path"
-            ${UnStrRep} $1 "$0" ";$INSTDIR" ""
-            ${UnStrRep} $1 "$1" "$INSTDIR;" ""
-            ${UnStrRep} $1 "$1" "$INSTDIR" ""
+            ${UnStrRep} $1 "$0" ";$INSTDIR\bin" ""
+            ${UnStrRep} $1 "$1" "$INSTDIR\bin;" ""
+            ${UnStrRep} $1 "$1" "$INSTDIR\bin" ""
             WriteRegExpandStr HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "Path" "$1"
             SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
 
             DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}"
 
-            Delete "$INSTDIR\${APPNAME}.exe"
+            Delete "$INSTDIR\bin\${APPNAME}.exe"
           EOF
-            if [ -n "$delete_extra" ]; then printf '%s' "$delete_extra"; fi
+            if [ -n "$bin_extra_delete" ]; then printf '%s' "$bin_extra_delete"; fi
+            cat <<'EOF'
+            RMDir "$INSTDIR\bin"
+          EOF
+            if [ -n "$doc_extra_delete" ]; then printf '%s' "$doc_extra_delete"; fi
             cat <<'EOF'
             Delete "$INSTDIR\uninstall.exe"
             RMDir "$INSTDIR"
