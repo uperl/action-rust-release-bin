@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# The release workflow asks for this, though a dry run writes nothing.
+permissions:
+  contents: write
+
+jobs:
+  release:
+    uses: ./.github/workflows/release.yml
+    with:
+      dry-run: true
+      manifest-path: test/fixture/Cargo.toml
+      extra-bin-names: fixture-extra
+      # The default targets, and musl.
+      targets: >-
+        {"include":[
+        {"target":"x86_64-unknown-linux-musl","os":"ubuntu-latest"},
+        {"target":"i686-unknown-linux-musl","os":"ubuntu-latest"},
+        {"target":"aarch64-unknown-linux-musl","os":"ubuntu-latest"},
+        {"target":"x86_64-unknown-linux-gnu","os":"ubuntu-latest"},
+        {"target":"i686-unknown-linux-gnu","os":"ubuntu-latest"},
+        {"target":"aarch64-unknown-linux-gnu","os":"ubuntu-latest"},
+        {"target":"aarch64-apple-darwin","os":"macos-15"},
+        {"target":"x86_64-pc-windows-msvc","os":"windows-latest"},
+        {"target":"i686-pc-windows-msvc","os":"windows-latest"}
+        ]}
+
+  run:
+    name: Run (${{ matrix.target }})
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: i686-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    permissions: {}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: fixture-${{ matrix.target }}
+      - name: Run the packaged binaries without a C library
+        run: |
+          name="fixture-v0.0.1-$TARGET"
+          tar -xzf "$name.tar.gz"
+          for b in fixture fixture-extra; do
+            [ "$(docker run --rm -v "$PWD/$name:/x:ro" busybox:uclibc "/x/$b")" = "2 + 3 = 5" ]
+          done

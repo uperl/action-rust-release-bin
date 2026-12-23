@@ -16,6 +16,10 @@ name: rust-release-bin (reusable)
 #                                        [package.metadata.deb])
 #   * <bin>-v<version>-<target>-installer.exe  (Windows, NSIS)
 #
+# With `dry-run`, it builds and packages everything whether or not the version
+# changed, and keeps the files as artifacts of the workflow run instead: no tag,
+# no release. This repository's own CI uses that.
+#
 # The NSIS installer script is generated on the fly from the crate name and
 # the bundled files, so the calling repo does NOT need to check in an
 # installer.nsi.
@@ -81,6 +85,12 @@ on:
         description: "Extra flags appended to `cargo build --release --locked --target <target>`."
         type: string
         default: ""
+      dry-run:
+        description: >
+          Build and package every target, whatever the version, but do not tag
+          or release anything. The files become artifacts of the workflow run.
+        type: boolean
+        default: false
     outputs:
       version:
         description: "Version found in the manifest."
@@ -152,7 +162,7 @@ jobs:
   release:
     name: Tag and create release
     needs: check-version
-    if: needs.check-version.outputs.changed == 'true'
+    if: needs.check-version.outputs.changed == 'true' && !inputs.dry-run
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -171,7 +181,10 @@ jobs:
   build:
     name: Build (${{ matrix.target }})
     needs: [check-version, release]
-    if: needs.check-version.outputs.changed == 'true'
+    # A dry run skips the release job, which would otherwise skip this one too.
+    if: >-
+      !cancelled() && needs.check-version.result == 'success' &&
+      (inputs.dry-run || needs.release.result == 'success')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(inputs.targets) }}
@@ -185,6 +198,9 @@ jobs:
       EXTRA_FILES: ${{ inputs.extra-files }}
       EXTRA_BIN_NAMES: ${{ inputs.extra-bin-names }}
       PUBLISHER: ${{ inputs.publisher }}
+      MANIFEST: ${{ inputs.manifest-path }}
+      # Where the packaging steps look, wherever the manifest is.
+      CARGO_TARGET_DIR: target
     steps:
       - uses: actions/checkout@v4
 
@@ -219,12 +235,27 @@ jobs:
       - name: Build
         if: ${{ !endsWith(matrix.target, '-linux-musl') }}
         shell: bash
-        run: cargo build --release --locked --target "$TARGET" ${{ inputs.cargo-build-flags }}
+        run: cargo build --release --locked --manifest-path "$MANIFEST" --target "$TARGET" ${{ inputs.cargo-build-flags }}
 
       - name: Build (musl)
         if: endsWith(matrix.target, '-linux-musl')
         shell: bash
-        run: cargo zigbuild --release --locked --target "$TARGET" ${{ inputs.cargo-build-flags }}
+        run: cargo zigbuild --release --locked --manifest-path "$MANIFEST" --target "$TARGET" ${{ inputs.cargo-build-flags }}
+
+      # A project's own compiler or linker settings can undo this.
+      - name: Check that the binaries are static (musl)
+        if: endsWith(matrix.target, '-linux-musl')
+        shell: bash
+        run: |
+          for b in "$BIN_NAME" $EXTRA_BIN_NAMES; do
+            headers="$(readelf --wide --program-headers "target/$TARGET/release/$b")"
+            dynamic="$(readelf --wide --dynamic "target/$TARGET/release/$b")"
+            if grep -E '^ *INTERP ' <<< "$headers" || grep -F '(NEEDED)' <<< "$dynamic"; then
+              echo "::error::$b is not a static binary"
+              exit 1
+            fi
+            echo "$b is static"
+          done
 
       # Not for musl: its package would have the same file name as that of the
       # gnu target, and replace it in the release.
@@ -238,12 +269,12 @@ jobs:
         if: runner.os == 'Linux' && inputs.deb && !endsWith(matrix.target, '-linux-musl')
         shell: bash
         run: |
-          cargo deb --target "$TARGET" --no-build --no-strip
+          cargo deb --manifest-path "$MANIFEST" --target "$TARGET" --no-build --no-strip
           deb="$(find "target/$TARGET/debian" -maxdepth 1 -name '*.deb')"
           echo "DEB_ASSET=$deb" >> "$GITHUB_ENV"
 
       - name: Upload Debian package
-        if: runner.os == 'Linux' && inputs.deb && !endsWith(matrix.target, '-linux-musl')
+        if: runner.os == 'Linux' && inputs.deb && !inputs.dry-run && !endsWith(matrix.target, '-linux-musl')
         shell: bash
         run: gh release upload "${TAG_PREFIX}${VERSION}" "$DEB_ASSET" --repo "$GITHUB_REPOSITORY" --clobber
 
@@ -454,10 +485,22 @@ jobs:
           echo "INSTALLER_ASSET=$installer" >> "$GITHUB_ENV"
 
       - name: Upload Windows installer
-        if: runner.os == 'Windows' && inputs.windows-installer
+        if: runner.os == 'Windows' && inputs.windows-installer && !inputs.dry-run
         shell: bash
         run: gh release upload "${TAG_PREFIX}${VERSION}" "$INSTALLER_ASSET" --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Upload archive
+        if: ${{ !inputs.dry-run }}
         shell: bash
         run: gh release upload "${TAG_PREFIX}${VERSION}" "$ASSET" --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Keep the files (dry run)
+        if: inputs.dry-run
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.check-version.outputs.bin-name }}-${{ matrix.target }}
+          path: |
+            ${{ env.ASSET }}
+            ${{ env.DEB_ASSET }}
+            ${{ env.INSTALLER_ASSET }}
+          if-no-files-found: error

@@ -68,6 +68,7 @@ Programs* entry.
 | `deb` | `true` | Build a Debian package on Linux, except for musl targets (needs `[package.metadata.deb]` in the manifest). |
 | `windows-installer` | `true` | Build the NSIS installer on Windows. |
 | `cargo-build-flags` | `""` | Extra flags appended to `cargo build --release --locked --target <target>`. |
+| `dry-run` | `false` | Build and package every target, whatever the version, but do not tag or release anything. The files become artifacts of the workflow run. |
 
 ### Default target matrix
 
@@ -111,7 +112,8 @@ distribution, add `musl` targets. They are not in the default matrix, and settin
 
 They are built with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild),
 so crates that compile C code work. A crate that needs a system library, such as
-OpenSSL, has to build it from source.
+OpenSSL, has to build it from source. The build fails if a binary turns out not to
+be static.
 
 ## Outputs
 
@@ -135,3 +137,10 @@ OpenSSL, has to build it from source.
   release.
 - `VIProductVersion` in the installer requires a numeric `x.y.z` version;
   pre-release strings like `1.2.0-rc1` are not supported by NSIS here.
+
+## Development
+
+CI does a dry run of the workflow on `test/fixture`, a small crate that compiles C
+code, for the default targets and musl. Then it runs the musl binaries in a
+container that has neither glibc nor musl's shared library. It never makes a
+release.
