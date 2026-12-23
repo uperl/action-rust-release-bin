@@ -43,7 +43,7 @@ For each matrix target, attached to the `v<version>` release:
 | --- | --- |
 | `<bin>-v<version>-<target>.tar.gz` | non-Windows targets |
 | `<bin>-v<version>-<target>.zip` | Windows targets |
-| a `.deb` package | Linux targets, `deb: true` (default) |
+| a `.deb` package | Linux targets except musl, `deb: true` (default) |
 | `<bin>-v<version>-<target>-installer.exe` | Windows targets, `windows-installer: true` (default) |
 
 The generated installer installs into `Program Files`: the binary (plus any
@@ -65,9 +65,10 @@ Programs* entry.
 | `license-file` | `LICENSE` | File shown on the installer's license page. Empty / missing skips the page. |
 | `publisher` | the binary name | Publisher / copyright string embedded in the installer. |
 | `tag-prefix` | `v` | Prefix for the release tag and asset names. |
-| `deb` | `true` | Build a Debian package on Linux (needs `[package.metadata.deb]` in the manifest). |
+| `deb` | `true` | Build a Debian package on Linux, except for musl targets (needs `[package.metadata.deb]` in the manifest). |
 | `windows-installer` | `true` | Build the NSIS installer on Windows. |
 | `cargo-build-flags` | `""` | Extra flags appended to `cargo build --release --locked --target <target>`. |
+| `dry-run` | `false` | Build and package every target, whatever the version, but do not tag or release anything. The files become artifacts of the workflow run. |
 
 ### Default target matrix
 
@@ -91,6 +92,29 @@ Override it, e.g. Linux + Windows x86_64 only:
         ]}
 ```
 
+### Static Linux binaries
+
+The `gnu` binaries need a glibc at least as new as the one on the runner, so they
+do not run on older distributions. For binaries that run on any Linux
+distribution, add `musl` targets. They are not in the default matrix, and setting
+`targets` replaces that, so list every target you want:
+
+```yaml
+    with:
+      targets: >-
+        {"include":[
+        {"target":"x86_64-unknown-linux-gnu","os":"ubuntu-latest"},
+        {"target":"x86_64-unknown-linux-musl","os":"ubuntu-latest"},
+        {"target":"i686-unknown-linux-musl","os":"ubuntu-latest"},
+        {"target":"aarch64-unknown-linux-musl","os":"ubuntu-latest"}
+        ]}
+```
+
+They are built with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild),
+so crates that compile C code work. A crate that needs a system library, such as
+OpenSSL, has to build it from source. The build fails if a binary turns out not to
+be static.
+
 ## Outputs
 
 | Output | Description |
@@ -103,8 +127,8 @@ Override it, e.g. Linux + Windows x86_64 only:
 - The caller job must grant `permissions: contents: write`.
 - `Cargo.lock` must be committed (`--locked` is used).
 - For `.deb` output, add a `[package.metadata.deb]` section to `Cargo.toml`.
-- The `i686` / `aarch64` Linux targets get their GCC cross-compilers installed
-  automatically; other targets are expected to build with the stable toolchain.
+- The `i686` / `aarch64` / `musl` Linux targets get their cross-compilers
+  installed automatically; other targets are expected to build with the stable toolchain.
 
 ## Notes
 
@@ -113,3 +137,10 @@ Override it, e.g. Linux + Windows x86_64 only:
   release.
 - `VIProductVersion` in the installer requires a numeric `x.y.z` version;
   pre-release strings like `1.2.0-rc1` are not supported by NSIS here.
+
+## Development
+
+CI does a dry run of the workflow on `test/fixture`, a small crate that compiles C
+code, for the default targets and musl. Then it runs the musl binaries in a
+container that has neither glibc nor musl's shared library. It never makes a
+release.

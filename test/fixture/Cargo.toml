@@ -1,0 +1,27 @@
+# Built by .github/workflows/ci.yml, and never released.
+[package]
+name = "fixture"
+version = "0.0.1"
+edition = "2021"
+description = "Tests the release workflow"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "fixture"
+path = "src/main.rs"
+
+[[bin]]
+name = "fixture-extra"
+path = "src/main.rs"
+
+[build-dependencies]
+cc = "1"
+
+[package.metadata.deb]
+maintainer = "Nobody <nobody@example.com>"
+copyright = "Nobody"
+assets = [
+    ["target/release/fixture", "usr/bin/", "755"],
+    ["target/release/fixture-extra", "usr/bin/", "755"],
+]
