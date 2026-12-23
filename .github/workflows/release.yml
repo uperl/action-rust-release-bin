@@ -12,7 +12,8 @@ name: rust-release-bin (reusable)
 #
 #   * <bin>-v<version>-<target>.tar.gz  (Unix)
 #   * <bin>-v<version>-<target>.zip     (Windows)
-#   * a Debian package                  (Linux, needs [package.metadata.deb])
+#   * a Debian package                  (Linux except musl, needs
+#                                        [package.metadata.deb])
 #   * <bin>-v<version>-<target>-installer.exe  (Windows, NSIS)
 #
 # The NSIS installer script is generated on the fly from the crate name and
@@ -33,6 +34,8 @@ on:
       targets:
         description: >
           JSON matrix object with an `include` array of {target, os} entries.
+          A *-linux-musl target makes a static binary, which runs on any Linux
+          distribution; use ubuntu-latest for it.
         type: string
         default: >-
           {"include":[
@@ -67,7 +70,7 @@ on:
         type: string
         default: "v"
       deb:
-        description: "Build a Debian package on Linux targets (requires [package.metadata.deb])."
+        description: "Build a Debian package on Linux targets other than musl (requires [package.metadata.deb])."
         type: boolean
         default: true
       windows-installer:
@@ -204,18 +207,35 @@ jobs:
           echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
           echo "CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++" >> "$GITHUB_ENV"
 
+      # Zig has a C compiler and musl for every architecture, which crates that
+      # compile C code need. Ubuntu packages musl only for the native one.
+      - name: Install cross-compiler (musl)
+        if: endsWith(matrix.target, '-linux-musl')
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install ziglang==0.17.1 cargo-zigbuild==0.25.1
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+
       - name: Build
+        if: ${{ !endsWith(matrix.target, '-linux-musl') }}
         shell: bash
         run: cargo build --release --locked --target "$TARGET" ${{ inputs.cargo-build-flags }}
 
+      - name: Build (musl)
+        if: endsWith(matrix.target, '-linux-musl')
+        shell: bash
+        run: cargo zigbuild --release --locked --target "$TARGET" ${{ inputs.cargo-build-flags }}
+
+      # Not for musl: its package would have the same file name as that of the
+      # gnu target, and replace it in the release.
       - name: Install cargo-deb
-        if: runner.os == 'Linux' && inputs.deb
+        if: runner.os == 'Linux' && inputs.deb && !endsWith(matrix.target, '-linux-musl')
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deb
 
       - name: Package Debian package
-        if: runner.os == 'Linux' && inputs.deb
+        if: runner.os == 'Linux' && inputs.deb && !endsWith(matrix.target, '-linux-musl')
         shell: bash
         run: |
           cargo deb --target "$TARGET" --no-build --no-strip
@@ -223,7 +243,7 @@ jobs:
           echo "DEB_ASSET=$deb" >> "$GITHUB_ENV"
 
       - name: Upload Debian package
-        if: runner.os == 'Linux' && inputs.deb
+        if: runner.os == 'Linux' && inputs.deb && !endsWith(matrix.target, '-linux-musl')
         shell: bash
         run: gh release upload "${TAG_PREFIX}${VERSION}" "$DEB_ASSET" --repo "$GITHUB_REPOSITORY" --clobber
 
