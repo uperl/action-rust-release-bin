@@ -59,3 +59,33 @@ jobs:
           for b in fixture fixture-extra; do
             [ "$(docker run --rm -v "$PWD/$name:/x:ro" busybox:uclibc "/x/$b")" = "2 + 3 = 5" ]
           done
+
+  install-deb:
+    name: Install the Debian package (${{ matrix.arch }})
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, target: x86_64-unknown-linux-gnu, platform: linux/amd64, os: ubuntu-latest }
+          - { arch: i386, target: i686-unknown-linux-gnu, platform: linux/386, os: ubuntu-latest }
+          - { arch: arm64, target: aarch64-unknown-linux-gnu, platform: linux/arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    permissions: {}
+    env:
+      ARCH: ${{ matrix.arch }}
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: fixture-${{ matrix.target }}
+      # Its glibc is older than the runner's that built the packages.
+      - name: Install it with APT on Debian 13, and run it
+        run: |
+          deb="$(find . -name "*_$ARCH.deb")"
+          dpkg-deb --field "$deb"
+          docker run --rm --platform "$PLATFORM" -v "$PWD/$deb:/tmp/fixture.deb:ro" debian:13 sh -ec '
+            apt-get update
+            apt-get install -y /tmp/fixture.deb
+            [ "$(fixture)" = "2 + 3 = 5" ]
+          '

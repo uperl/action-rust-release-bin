@@ -265,6 +265,23 @@ jobs:
         with:
           tool: cargo-deb
 
+      # cargo-deb finds a package's dependencies from the installed libraries
+      # that its binaries use. The cross-compilers' own copies are in packages
+      # that the target does not have, or without the symbol versions that tell
+      # how old a libc6 will do, so install the target's own.
+      - name: Install the target's libraries (Debian package)
+        if: >-
+          inputs.deb && (matrix.target == 'i686-unknown-linux-gnu' ||
+          matrix.target == 'aarch64-unknown-linux-gnu')
+        run: |
+          case "$TARGET" in
+            i686-*) arch=i386 ;;
+            aarch64-*) arch=arm64 ;;
+          esac
+          sudo dpkg --add-architecture "$arch"
+          sudo apt-get update
+          sudo apt-get install -y "libc6:$arch" "libgcc-s1:$arch"
+
       - name: Package Debian package
         if: runner.os == 'Linux' && inputs.deb && !endsWith(matrix.target, '-linux-musl')
         shell: bash

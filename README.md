@@ -127,6 +127,8 @@ be static.
 - The caller job must grant `permissions: contents: write`.
 - `Cargo.lock` must be committed (`--locked` is used).
 - For `.deb` output, add a `[package.metadata.deb]` section to `Cargo.toml`.
+- The `aarch64` package needs a runner that can install arm64 packages with APT:
+  Ubuntu 26.04 (`ubuntu-latest`) or later, or an arm64 one.
 - The `i686` / `aarch64` / `musl` Linux targets get their cross-compilers
   installed automatically; other targets are expected to build with the stable toolchain.
 
@@ -142,5 +144,5 @@ be static.
 
 CI does a dry run of the workflow on `test/fixture`, a small crate that compiles C
 code, for the default targets and musl. Then it runs the musl binaries in a
-container that has neither glibc nor musl's shared library. It never makes a
-release.
+container that has neither glibc nor musl's shared library, and installs each
+Debian package on Debian 13. It never makes a release.
